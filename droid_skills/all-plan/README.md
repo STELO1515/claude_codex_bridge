@@ -18,7 +18,7 @@ Example:
 **5-Phase Design Process:**
 
 1. **Requirement Clarification** - 5-Dimension readiness model, structured Q&A
-2. **Inspiration Brainstorming** - Creative ideas from `inspiration` (reference only)
+2. **Strategist Consultation** - Research-grounded ideas from `strategist` (verify before acting)
 3. **Design** - `designer` creates the full plan, integrating adopted ideas
 4. **Scored Review** - `reviewer` scores using Rubric A (must pass >= 7.0)
 5. **Final Output** - Actionable plan saved to `plans/` directory
@@ -28,7 +28,7 @@ Example:
 | Role | Responsibility |
 |------|---------------|
 | `designer` | Primary planner, owns the plan |
-| `inspiration` | Creative consultant (unreliable, user decides) |
+| `strategist` | Live-grounded research/analysis consultant (verify before acting) |
 | `reviewer` | Quality gate (Rubric A, per-dimension scoring) |
 
 Roles resolve to providers via CLAUDE.md `CCB_ROLES` table.
@@ -36,7 +36,7 @@ Roles resolve to providers via CLAUDE.md `CCB_ROLES` table.
 ## Key Features
 
 - **Structured Clarification**: 5-Dimension readiness scoring (100 pts)
-- **Inspiration Filter**: Adopt / Adapt / Discard with user approval
+- **Strategist Filter**: Adopt / Adapt / Discard with user approval
 - **Scored Quality Gate**: Dimension-level scoring, auto-correction (max 3 rounds)
 - **Optional Web Research**: Triggered when requirements depend on external info
 
@@ -44,7 +44,7 @@ Roles resolve to providers via CLAUDE.md `CCB_ROLES` table.
 
 - Complex features requiring thorough planning
 - Architectural decisions with multiple valid approaches
-- Tasks involving creative/aesthetic elements (leverages `inspiration`)
+- Tasks involving research-grounded analysis or divergent ideation (leverages `strategist`)
 
 ## Output
 
@@ -53,4 +53,4 @@ A comprehensive plan including:
 - Implementation steps with dependencies
 - Risk management matrix
 - Review scores (per-dimension)
-- Inspiration credits (adopted/adapted/discarded)
+- Strategist credits (adopted/adapted/discarded)

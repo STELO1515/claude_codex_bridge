@@ -65,3 +65,11 @@ def test_strip_trailing_markers_removes_done_and_harness_trailers() -> None:
     req_id = make_req_id()
     text = f"line1\nline2\n{DONE_PREFIX} {req_id}\nHARNESS_DONE\n\n"
     assert strip_trailing_markers(text) == "line1\nline2"
+
+
+def test_strip_trailing_markers_handles_legacy_hex_req_id() -> None:
+    from ccb_protocol import strip_trailing_markers
+
+    hex_id = "a" * 32
+    assert strip_trailing_markers(f"reply body\nCCB_DONE: {hex_id}") == "reply body"
+    assert strip_trailing_markers("reply body\nCCB_DONE: 20260610-120000-000-1-1") == "reply body"

@@ -309,8 +309,14 @@ def _send_via_unified_daemon(
     timeout: float,
     no_wrap: bool,
     caller: str,
+    notify: bool = False,
 ) -> int:
-    """Send request via unified askd daemon with auto-start retry."""
+    """Send request via unified askd daemon with auto-start retry.
+
+    With notify=True the daemon acks immediately ([CCB_NOTIFY_SUBMITTED],
+    queued semantics) and the adapter fires-and-forgets the message ... no
+    reply wait, no completion hook.
+    """
     import json
     import socket
 
@@ -362,6 +368,8 @@ def _send_via_unified_daemon(
         "caller_pane_id": caller_pane_id,
         "caller_terminal": caller_terminal,
     }
+    if notify:
+        req["notify"] = True
 
     # Pass email-related env vars for email caller
     if caller == "email":
@@ -577,12 +585,9 @@ def main(argv: list[str]) -> int:
 
     # Notify mode: sync send, no wait for reply (used for hook notifications)
     if notify_mode:
-        _require_caller()
+        caller = _require_caller()
         if _use_unified_daemon():
-            # TODO: Add fire-and-forget RPC mode for unified daemon
-            # For now, disable unified mode for notify and use legacy path
-            print("[WARN] Notify mode not yet supported with unified daemon, using legacy", file=sys.stderr)
-            # Fall through to legacy path below
+            return _send_via_unified_daemon(provider, message, timeout, no_wrap, caller, notify=True)
 
         # Legacy daemon path for notify mode
         cmd = [daemon_cmd, "--sync"]

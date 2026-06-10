@@ -24,9 +24,9 @@ Abstract roles map to concrete AI providers. Skills reference roles, not provide
 | Role | Provider | Description |
 |------|----------|-------------|
 | `designer` | `claude` | Primary planner and architect — owns plans and designs |
-| `inspiration` | `gemini` | Creative brainstorming — provides ideas as reference only (unreliable, never blindly follow) |
+| `strategist` | `gemini` | Live-grounded research and large-context analysis ... web search for current data, multi-perspective synthesis, systemic audits across many files, divergent ideation. Verify output before acting ... reasoning quality is uneven and benefits from clear grounding files. |
 | `reviewer` | `codex` | Scored quality gate — evaluates plans/code using Rubrics |
-| `executor` | `claude` | Code implementation — writes and modifies code |
+| `executor` | `claude` (creative) / `codex` (technical) | Implementation. Claude for creative strategy, first-pass narrative, prose in Steven's voice, relationship-sensitive comms. Codex for backend, integration, refactoring, debugging, test repair, architecture cleanup. When ambiguous, default to Claude. |
 
 To change a role assignment, edit the Provider column above.
 When a skill references a role (e.g. `reviewer`), resolve it to the provider listed here (e.g. `/ask codex`).
@@ -47,11 +47,16 @@ The `reviewer` scores using Rubrics defined in `AGENTS.md` and returns JSON.
 **On pass**: display final scores as a summary table.
 <!-- CODEX_REVIEW_END -->
 
-<!-- GEMINI_INSPIRATION_START -->
-## Inspiration Consultation
+<!-- GEMINI_STRATEGIST_START -->
+## Strategist Consultation
 
-For creative tasks (UI/UX design, copywriting, naming, brainstorming), the `designer` SHOULD consult `inspiration` (via `/ask`) for reference ideas.
-The `inspiration` provider is often unreliable — never blindly follow. Exercise independent judgment and present suggestions to the user for decision.
-<!-- GEMINI_INSPIRATION_END -->
+The `designer` SHOULD consult `strategist` (via `/ask`) when the work benefits from:
+- **Divergent options** ... naming, copy, UI/UX angles, "20 angles" framings
+- **Live external data** ... current library status, latest API docs, market scans
+- **Large-context analysis** ... multi-file audits, architecture mapping, systemic refactor scoping
+- **Adversarial stress-testing** ... edge cases that violate plan assumptions
+
+`strategist` reasoning quality is uneven ... never blindly follow. Verify before acting, exercise independent judgment, and present suggestions to the user for decision. Provide grounding (relevant files, constraints, the actual question) ... output goes generic without it.
+<!-- GEMINI_STRATEGIST_END -->
 
 <!-- CCB_CONFIG_END -->

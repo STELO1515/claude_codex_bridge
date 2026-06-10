@@ -1,8 +1,8 @@
 ---
 name: all-plan
-description: Collaborative planning using abstract roles (designer + inspiration + reviewer).
+description: Collaborative planning using abstract roles (designer + strategist + reviewer).
 metadata:
-  short-description: designer plans + inspiration brainstorms + reviewer scores
+  short-description: designer plans + strategist researches + reviewer scores
 ---
 
 # All Plan (Codex Version)
@@ -11,7 +11,7 @@ Collaborative planning using abstract roles defined in CLAUDE.md Role Assignment
 
 Highlights:
 - 5-Dimension requirement clarification (retained)
-- `inspiration` brainstorming for creative/aesthetic ideas
+- `strategist` research and divergent ideation
 - `designer` creates the full plan independently
 - `reviewer` scores the plan using Rubric A (must pass >= 7.0)
 - Auto-correction loop (max 3 rounds)

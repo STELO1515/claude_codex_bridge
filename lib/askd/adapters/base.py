@@ -33,6 +33,10 @@ class ProviderRequest:
     # Caller pane ID for direct routing back to the originating terminal pane
     caller_pane_id: str = ""
     caller_terminal: str = ""
+    # Notify (fire-and-forget): deliver the message to the provider session and
+    # return immediately ... no reply wait, no completion hook. The daemon acks
+    # such requests as QUEUED before the adapter runs.
+    notify: bool = False
 
 
 @dataclass

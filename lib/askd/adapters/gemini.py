@@ -170,8 +170,22 @@ class GeminiAdapter(BaseProviderAdapter):
                 pass
         state = log_reader.capture_state()
 
-        prompt = wrap_gemini_prompt(req.message, task.req_id)
+        if req.no_wrap:
+            prompt = req.message
+        else:
+            prompt = wrap_gemini_prompt(req.message, task.req_id)
         backend.send_text(pane_id, prompt)
+        if req.notify:
+            # Notify (fire-and-forget): the message reached the pane; do not
+            # wait for a reply and do not fire the completion hook.
+            return ProviderResult(
+                exit_code=0,
+                reply="[CCB_NOTIFY_SENT]",
+                req_id=task.req_id,
+                session_key=session_key,
+                done_seen=True,
+                status=COMPLETION_STATUS_COMPLETED,
+            )
 
         deadline = None if float(req.timeout_s) < 0.0 else (time.time() + float(req.timeout_s))
         done_seen = False
@@ -244,19 +258,21 @@ class GeminiAdapter(BaseProviderAdapter):
                     latest_reply = "Gemini request cancelled."
                     break
 
-            if not reply:
-                continue
-            latest_reply = str(reply)
-            if is_done_text(latest_reply, task.req_id):
-                done_seen = True
-                done_ms = _now_ms() - started_ms
-                break
+            if reply:
+                latest_reply = str(reply)
+                if is_done_text(latest_reply, task.req_id):
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                    break
+                if latest_reply != _last_reply_snapshot:
+                    _last_reply_snapshot = latest_reply
+                    _last_reply_changed_at = time.time()
 
-            # Idle-timeout: detect when Gemini finished but forgot CCB_DONE
-            if latest_reply != _last_reply_snapshot:
-                _last_reply_snapshot = latest_reply
-                _last_reply_changed_at = time.time()
-            elif latest_reply and (time.time() - _last_reply_changed_at >= idle_timeout):
+            # Idle-timeout: detect when Gemini finished but forgot CCB_DONE.
+            # Evaluated on every iteration (wait_for_message only returns NEW
+            # messages, so the final marker-less reply would otherwise never
+            # be re-examined and the loop would run to the deadline).
+            if latest_reply and (time.time() - _last_reply_changed_at >= idle_timeout):
                 _write_log(
                     f"[WARN] Gemini reply idle for {idle_timeout}s without CCB_DONE, "
                     f"accepting as complete req_id={task.req_id}"

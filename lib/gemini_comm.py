@@ -1,6 +1,8 @@
 """
 Gemini communication module
-Supports tmux and WezTerm terminals, reads replies from ~/.gemini/tmp/<hash>/chats/session-*.json
+Supports tmux and WezTerm terminals, reads replies from
+~/.gemini/tmp/<hash>/chats/session-*.json (legacy) or session-*.jsonl
+(Gemini CLI >= ~0.30, append-only one record per line).
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ import time
 import threading
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any, List
+
+from ccb_protocol import strip_trailing_markers
 
 from terminal import get_backend_for_session, get_pane_id_from_session
 from ccb_config import apply_backend_env
@@ -32,6 +36,167 @@ _GEMINI_WATCH_STARTED = False
 _GEMINI_WATCH_LOCK = threading.Lock()
 _GEMINI_HASH_CACHE: dict[str, list[Path]] = {}
 _GEMINI_HASH_CACHE_TS = 0.0
+
+_SESSION_GLOB_PATTERNS = ("session-*.json", "session-*.jsonl")
+
+
+def _iter_session_files(chats_dir: Path):
+    """Yield session files in *chats_dir*, supporting legacy .json and new .jsonl."""
+    for pattern in _SESSION_GLOB_PATTERNS:
+        for p in chats_dir.glob(pattern):
+            if p.is_file() and not p.name.startswith("."):
+                yield p
+
+
+# --- Antigravity CLI support -------------------------------------------------
+# Gemini migrated to Google's Antigravity CLI. Replies no longer land in
+# ~/.gemini/tmp/<hash>/chats/session-*.jsonl (legacy); they persist per
+# conversation at:
+#   ~/.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript.jsonl
+# as JSONL records: USER_INPUT (the prompt) and PLANNER_RESPONSE (the reply).
+# The reply is complete once its content carries the CCB_DONE marker.
+_ANTIGRAVITY_ROOT = Path(
+    os.environ.get("GEMINI_ANTIGRAVITY_ROOT")
+    or (Path.home() / ".gemini" / "antigravity-cli")
+).expanduser()
+_ANTIGRAVITY_DONE_MARKER = "CCB_DONE"
+
+
+def _iter_antigravity_transcripts():
+    """Yield Antigravity per-conversation transcript.jsonl files (response store)."""
+    base = _ANTIGRAVITY_ROOT / "brain"
+    if not base.is_dir():
+        return
+    try:
+        for p in base.glob("*/.system_generated/logs/transcript.jsonl"):
+            if p.is_file():
+                yield p
+    except OSError:
+        return
+
+
+def _is_antigravity_transcript(path: Path) -> bool:
+    try:
+        return path.name == "transcript.jsonl" and "antigravity-cli" in str(path)
+    except Exception:
+        return False
+
+
+def _parse_antigravity_transcript(text: str) -> Optional[dict]:
+    """Normalize an Antigravity transcript.jsonl into the legacy payload shape.
+
+    USER_INPUT       -> {"type": "user", ...}
+    PLANNER_RESPONSE -> {"type": "gemini", ...} ONLY if it carries CCB_DONE
+                        (a marker-less PLANNER_RESPONSE is still streaming, so we
+                        skip it and let the wait loop keep polling).
+    Tolerates partial/malformed JSONL lines (e.g. a half-written final line).
+
+    The CCB_DONE marker is preserved in the returned content (matching codex
+    log semantics): is_done_text()/extract_reply_for_req() downstream require
+    it to confirm completion and slice the per-req_id segment, and they strip
+    it from the delivered reply. Display paths (gpend) strip it separately.
+    """
+    messages = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        rtype = obj.get("type")
+        content = obj.get("content")
+        if not isinstance(content, str):
+            content = "" if content is None else str(content)
+        if rtype == "USER_INPUT":
+            messages.append({"type": "user", "content": content, "id": obj.get("step_index")})
+        elif rtype == "PLANNER_RESPONSE":
+            if _ANTIGRAVITY_DONE_MARKER not in content:
+                continue  # reply not finished yet
+            messages.append({"type": "gemini", "content": content.strip(), "id": obj.get("step_index")})
+    if not messages:
+        return None
+    return {"sessionId": "", "messages": messages}
+
+
+def _coerce_message_content(raw) -> str:
+    """Flatten Gemini message content (string or list of {text} parts) to a string."""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        parts: list[str] = []
+        for part in raw:
+            if isinstance(part, dict):
+                text = part.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif isinstance(part, str):
+                parts.append(part)
+        return "".join(parts)
+    if raw is None:
+        return ""
+    return str(raw)
+
+
+def _parse_jsonl_session(text: str) -> Optional[dict]:
+    """Parse a JSONL session file into the legacy {sessionId, messages} shape.
+
+    Skips header records (no `type`) and mutation records (e.g. `$set`),
+    keeps only `user` and `gemini` messages, and flattens content to a string.
+    """
+    session_id: Optional[str] = None
+    messages: list = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if session_id is None and isinstance(obj.get("sessionId"), str):
+            session_id = obj["sessionId"]
+        msg_type = obj.get("type")
+        if msg_type not in ("user", "gemini"):
+            continue
+        messages.append({
+            "id": obj.get("id"),
+            "type": msg_type,
+            "content": _coerce_message_content(obj.get("content")),
+            "timestamp": obj.get("timestamp"),
+        })
+    if session_id is None and not messages:
+        return None
+    return {"sessionId": session_id or "", "messages": messages}
+
+
+def _load_session_payload(session_path: Path) -> Optional[dict]:
+    """Read a Gemini session file (.json or .jsonl) and return a normalized payload.
+
+    Returns a dict shaped like the legacy .json format::
+        {"sessionId": str, "messages": [{"type": str, "content": str, ...}, ...]}
+    so downstream code can stay format-agnostic. Returns None on parse failure.
+    """
+    if not session_path or not session_path.exists():
+        return None
+    try:
+        text = session_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if _is_antigravity_transcript(session_path):
+        return _parse_antigravity_transcript(text)
+    if session_path.suffix.lower() == ".jsonl":
+        return _parse_jsonl_session(text)
+    try:
+        loaded = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _slugify_project_hash(name: str) -> str:
@@ -98,7 +263,7 @@ def _project_hash_candidates(work_dir: Optional[Path] = None, *, root: Optional[
                 if name == slug_base or name == raw_base or (suffix_re and suffix_re.match(name)):
                     try:
                         latest_mtime = max(
-                            (p.stat().st_mtime for p in chats.glob("session-*.json") if p.is_file()),
+                            (p.stat().st_mtime for p in _iter_session_files(chats)),
                             default=chats.stat().st_mtime,
                         )
                     except OSError:
@@ -179,21 +344,17 @@ def _read_gemini_session_id(session_path: Path) -> str:
     if not session_path or not session_path.exists():
         return ""
     for _ in range(5):
-        try:
-            payload = json.loads(session_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        payload = _load_session_payload(session_path)
+        if payload is None:
             time.sleep(0.05)
             continue
-        except Exception:
-            return ""
-        if isinstance(payload, dict) and isinstance(payload.get("sessionId"), str):
-            return payload["sessionId"]
-        return ""
+        sid = payload.get("sessionId")
+        return sid if isinstance(sid, str) else ""
     return ""
 
 
 def _gemini_watch_predicate(path: Path) -> bool:
-    return path.suffix == ".json" and path.name.startswith("session-")
+    return path.suffix in (".json", ".jsonl") and path.name.startswith("session-")
 
 
 def _handle_gemini_session_event(path: Path) -> None:
@@ -300,10 +461,13 @@ class GeminiLogReader:
         if not self.root.exists():
             return None
         try:
-            sessions = sorted(
-                (p for p in self.root.glob("*/chats/session-*.json") if p.is_file() and not p.name.startswith(".")),
-                key=lambda p: p.stat().st_mtime,
+            candidates = (
+                p
+                for pattern in _SESSION_GLOB_PATTERNS
+                for p in self.root.glob(f"*/chats/{pattern}")
+                if p.is_file() and not p.name.startswith(".")
             )
+            sessions = sorted(candidates, key=lambda p: p.stat().st_mtime)
         except OSError:
             return None
         return sessions[-1] if sessions else None
@@ -333,7 +497,7 @@ class GeminiLogReader:
                 for p in chats.iterdir():
                     if not p.is_file() or p.name.startswith("."):
                         continue
-                    if not (p.suffix == ".json" and p.name.startswith("session-")):
+                    if not (p.suffix in (".json", ".jsonl") and p.name.startswith("session-")):
                         continue
                     try:
                         mt = p.stat().st_mtime
@@ -355,7 +519,38 @@ class GeminiLogReader:
 
         return None
 
+    def _latest_antigravity_transcript(self) -> Optional[Path]:
+        """Newest Antigravity transcript.jsonl across conversations (by mtime)."""
+        best: Optional[Path] = None
+        best_mt = 0.0
+        for p in _iter_antigravity_transcripts():
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                continue
+            if mt > best_mt:
+                best_mt = mt
+                best = p
+        return best
+
     def _latest_session(self) -> Optional[Path]:
+        # Prefer whichever store is freshest: legacy chats vs Antigravity transcript.
+        # Combined with the baseline-diff in _read_since and the CCB_DONE completion
+        # sentinel, picking by mtime here cannot return a stale/wrong-conversation reply.
+        legacy = self._latest_session_legacy()
+        anti = self._latest_antigravity_transcript()
+        if anti and anti.exists():
+            try:
+                anti_mt = anti.stat().st_mtime
+                legacy_mt = legacy.stat().st_mtime if (legacy and legacy.exists()) else -1.0
+                if anti_mt >= legacy_mt:
+                    self._preferred_session = anti
+                    return anti
+            except OSError:
+                pass
+        return legacy
+
+    def _latest_session_legacy(self) -> Optional[Path]:
         preferred = self._preferred_session
         # Always scan to find the latest session by mtime
         scanned = self._scan_latest_session()
@@ -409,24 +604,19 @@ class GeminiLogReader:
 
     def _read_session_json(self, session: Path) -> Optional[dict]:
         """
-        Read a Gemini session JSON file with retries.
+        Read a Gemini session file (.json or .jsonl) with retries.
 
-        Gemini CLI may write the session file in-place, causing transient JSONDecodeError.
+        Gemini CLI may write the session file in-place (legacy .json) or append
+        a partial line (.jsonl), causing transient parse failures. Retry briefly.
         """
         if not session or not session.exists():
             return None
         for attempt in range(10):
-            try:
-                with session.open("r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                return loaded if isinstance(loaded, dict) else None
-            except json.JSONDecodeError:
-                # Transient partial write; retry briefly.
-                if attempt < 9:
-                    time.sleep(min(self._poll_interval, 0.05))
-                continue
-            except OSError:
-                return None
+            payload = _load_session_payload(session)
+            if payload is not None:
+                return payload
+            if attempt < 9:
+                time.sleep(min(self._poll_interval, 0.05))
         return None
 
     def capture_state(self) -> Dict[str, Any]:
@@ -489,7 +679,8 @@ class GeminiLogReader:
             messages = data.get("messages", [])
             for msg in reversed(messages):
                 if msg.get("type") == "gemini":
-                    return msg.get("content", "").strip()
+                    # Display path (gpend): drop trailing CCB_DONE/marker lines.
+                    return strip_trailing_markers(msg.get("content", "").strip())
         except (OSError, json.JSONDecodeError):
             pass
         return None
@@ -521,7 +712,8 @@ class GeminiLogReader:
                 pending_question = content
             elif msg_type == "gemini" and content:
                 question = pending_question or ""
-                conversations.append((question, content))
+                # Display path (gpend): drop trailing CCB_DONE/marker lines.
+                conversations.append((question, strip_trailing_markers(content)))
                 pending_question = None
 
         return conversations[-n:] if len(conversations) > n else conversations
@@ -547,6 +739,11 @@ class GeminiLogReader:
             # Periodically rescan to detect new session files
             if time.time() - last_rescan >= rescan_interval:
                 latest = self._scan_latest_session()
+                anti = self._latest_antigravity_transcript()
+                if anti and anti.exists() and (
+                    not latest or anti.stat().st_mtime >= latest.stat().st_mtime
+                ):
+                    latest = anti
                 if latest and latest != self._preferred_session:
                     self._preferred_session = latest
                     # New session file, reset counters

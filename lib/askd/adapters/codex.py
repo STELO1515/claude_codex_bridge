@@ -133,7 +133,10 @@ class CodexAdapter(BaseProviderAdapter):
                 status=COMPLETION_STATUS_FAILED,
             )
 
-        prompt = wrap_codex_prompt(req.message, task.req_id)
+        if req.no_wrap:
+            prompt = req.message
+        else:
+            prompt = wrap_codex_prompt(req.message, task.req_id)
         preferred_log = session.codex_session_path or None
         codex_session_id = session.codex_session_id or None
         reader = CodexLogReader(
@@ -143,6 +146,17 @@ class CodexAdapter(BaseProviderAdapter):
         )
         state = reader.capture_state()
         backend.send_text(pane_id, prompt)
+        if req.notify:
+            # Notify (fire-and-forget): the message reached the pane; do not
+            # wait for a reply and do not fire the completion hook.
+            return ProviderResult(
+                exit_code=0,
+                reply="[CCB_NOTIFY_SENT]",
+                req_id=task.req_id,
+                session_key=session_key,
+                done_seen=True,
+                status=COMPLETION_STATUS_COMPLETED,
+            )
 
         deadline = None if float(req.timeout_s) < 0.0 else (time.time() + float(req.timeout_s))
         chunks: list[str] = []

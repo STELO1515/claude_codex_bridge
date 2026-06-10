@@ -171,6 +171,7 @@ class UnifiedAskDaemon:
                 email_from=str(msg.get("email_from") or ""),
                 caller_pane_id=str(msg.get("caller_pane_id") or ""),
                 caller_terminal=str(msg.get("caller_terminal") or ""),
+                notify=bool(msg.get("notify") or False),
             )
         except Exception as exc:
             return {
@@ -191,6 +192,18 @@ class UnifiedAskDaemon:
                 "id": msg.get("id"),
                 "exit_code": 1,
                 "reply": f"Failed to submit task for provider: {provider}",
+            }
+
+        if request.notify:
+            # Notify (fire-and-forget): ack as QUEUED without waiting. The
+            # adapter returns right after delivering the message to the pane;
+            # post-ack send failures are visible in the askd log only.
+            return {
+                "type": "ask.response",
+                "v": 1,
+                "id": msg.get("id"),
+                "exit_code": 0,
+                "reply": f"[CCB_NOTIFY_SUBMITTED] provider={provider}",
             }
 
         wait_timeout = None if float(request.timeout_s) < 0.0 else (float(request.timeout_s) + 5.0)

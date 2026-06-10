@@ -154,8 +154,22 @@ class OpenCodeAdapter(BaseProviderAdapter):
         except Exception:
             pass
 
-        prompt = wrap_opencode_prompt(req.message, task.req_id)
+        if req.no_wrap:
+            prompt = req.message
+        else:
+            prompt = wrap_opencode_prompt(req.message, task.req_id)
         backend.send_text(pane_id, prompt)
+        if req.notify:
+            # Notify (fire-and-forget): the message reached the pane; do not
+            # wait for a reply and do not fire the completion hook.
+            return ProviderResult(
+                exit_code=0,
+                reply="[CCB_NOTIFY_SENT]",
+                req_id=task.req_id,
+                session_key=session_key,
+                done_seen=True,
+                status=COMPLETION_STATUS_COMPLETED,
+            )
 
         # Async mode: timeout_s == 0 means fire-and-forget
         if float(req.timeout_s) == 0.0:

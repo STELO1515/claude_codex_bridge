@@ -17,6 +17,8 @@ import threading
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any, List
 
+from ccb_protocol import strip_trailing_markers
+
 from terminal import get_backend_for_session, get_pane_id_from_session
 from ccb_config import apply_backend_env
 from i18n import t
@@ -88,6 +90,11 @@ def _parse_antigravity_transcript(text: str) -> Optional[dict]:
                         (a marker-less PLANNER_RESPONSE is still streaming, so we
                         skip it and let the wait loop keep polling).
     Tolerates partial/malformed JSONL lines (e.g. a half-written final line).
+
+    The CCB_DONE marker is preserved in the returned content (matching codex
+    log semantics): is_done_text()/extract_reply_for_req() downstream require
+    it to confirm completion and slice the per-req_id segment, and they strip
+    it from the delivered reply. Display paths (gpend) strip it separately.
     """
     messages = []
     for line in text.splitlines():
@@ -109,10 +116,7 @@ def _parse_antigravity_transcript(text: str) -> Optional[dict]:
         elif rtype == "PLANNER_RESPONSE":
             if _ANTIGRAVITY_DONE_MARKER not in content:
                 continue  # reply not finished yet
-            cleaned = "\n".join(
-                ln for ln in content.splitlines() if _ANTIGRAVITY_DONE_MARKER not in ln
-            ).strip()
-            messages.append({"type": "gemini", "content": cleaned, "id": obj.get("step_index")})
+            messages.append({"type": "gemini", "content": content.strip(), "id": obj.get("step_index")})
     if not messages:
         return None
     return {"sessionId": "", "messages": messages}
@@ -675,7 +679,8 @@ class GeminiLogReader:
             messages = data.get("messages", [])
             for msg in reversed(messages):
                 if msg.get("type") == "gemini":
-                    return msg.get("content", "").strip()
+                    # Display path (gpend): drop trailing CCB_DONE/marker lines.
+                    return strip_trailing_markers(msg.get("content", "").strip())
         except (OSError, json.JSONDecodeError):
             pass
         return None
@@ -707,7 +712,8 @@ class GeminiLogReader:
                 pending_question = content
             elif msg_type == "gemini" and content:
                 question = pending_question or ""
-                conversations.append((question, content))
+                # Display path (gpend): drop trailing CCB_DONE/marker lines.
+                conversations.append((question, strip_trailing_markers(content)))
                 pending_question = None
 
         return conversations[-n:] if len(conversations) > n else conversations

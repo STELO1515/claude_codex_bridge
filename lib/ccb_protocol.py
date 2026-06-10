@@ -14,7 +14,11 @@ DONE_LINE_RE_TEMPLATE = r"^\s*CCB_DONE:\s*{req_id}\s*$"
 _TRAILING_DONE_TAG_RE = re.compile(
     r"^\s*(?!CCB_DONE\s*:)[A-Z][A-Z0-9_]*_DONE(?:\s*:\s*\d{8}-\d{6}-\d{3}-\d+-\d+)?\s*$"
 )
-_ANY_CCB_DONE_LINE_RE = re.compile(r"^\s*CCB_DONE:\s*\d{8}-\d{6}-\d{3}-\d+-\d+\s*$")
+# Matches both req_id shapes: datetime (YYYYMMDD-HHMMSS-mmm-pid-seq) and
+# legacy 32-char hex ids still present in older transcripts.
+_ANY_CCB_DONE_LINE_RE = re.compile(
+    r"^\s*CCB_DONE:\s*(?:\d{8}-\d{6}-\d{3}-\d+-\d+|[0-9a-fA-F]{32})\s*$"
+)
 
 
 def _is_trailing_noise_line(line: str) -> bool:

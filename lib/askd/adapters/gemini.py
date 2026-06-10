@@ -244,19 +244,21 @@ class GeminiAdapter(BaseProviderAdapter):
                     latest_reply = "Gemini request cancelled."
                     break
 
-            if not reply:
-                continue
-            latest_reply = str(reply)
-            if is_done_text(latest_reply, task.req_id):
-                done_seen = True
-                done_ms = _now_ms() - started_ms
-                break
+            if reply:
+                latest_reply = str(reply)
+                if is_done_text(latest_reply, task.req_id):
+                    done_seen = True
+                    done_ms = _now_ms() - started_ms
+                    break
+                if latest_reply != _last_reply_snapshot:
+                    _last_reply_snapshot = latest_reply
+                    _last_reply_changed_at = time.time()
 
-            # Idle-timeout: detect when Gemini finished but forgot CCB_DONE
-            if latest_reply != _last_reply_snapshot:
-                _last_reply_snapshot = latest_reply
-                _last_reply_changed_at = time.time()
-            elif latest_reply and (time.time() - _last_reply_changed_at >= idle_timeout):
+            # Idle-timeout: detect when Gemini finished but forgot CCB_DONE.
+            # Evaluated on every iteration (wait_for_message only returns NEW
+            # messages, so the final marker-less reply would otherwise never
+            # be re-examined and the loop would run to the deadline).
+            if latest_reply and (time.time() - _last_reply_changed_at >= idle_timeout):
                 _write_log(
                     f"[WARN] Gemini reply idle for {idle_timeout}s without CCB_DONE, "
                     f"accepting as complete req_id={task.req_id}"
